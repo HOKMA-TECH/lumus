@@ -1,0 +1,24 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Lumus API",
+    "version": "0.1.0",
+    "summary": "Contas, sessões e privacidade. O serviço não recebe vídeo."
+  },
+  "paths": {
+    "/v1/auth/register": { "post": { "responses": { "202": { "description": "Aceito" }, "400": { "description": "Validação" }, "429": { "description": "Limite" } } } },
+    "/v1/auth/verify": { "post": { "responses": { "204": { "description": "Confirmado" }, "400": { "description": "Token inválido" } } } },
+    "/v1/auth/login": { "post": { "responses": { "200": { "description": "Sessão" }, "401": { "description": "Credencial" }, "403": { "description": "Não verificado" } } } },
+    "/v1/auth/refresh": { "post": { "responses": { "200": { "description": "Par novo" }, "401": { "description": "Reutilização ou sessão inválida" } } } },
+    "/v1/auth/logout": { "post": { "responses": { "204": { "description": "Revogada" } } } },
+    "/v1/auth/forgot": { "post": { "responses": { "202": { "description": "Aceito" } } } },
+    "/v1/auth/reset": { "post": { "responses": { "204": { "description": "Senha alterada" } } } },
+    "/v1/me": { "get": { "responses": { "200": { "description": "Perfil" } } }, "patch": { "responses": { "200": { "description": "Atualizado" } } }, "delete": { "responses": { "202": { "description": "Protocolo" } } } },
+    "/v1/sessions": { "get": { "responses": { "200": { "description": "Dispositivos" } } } },
+    "/v1/sessions/{id}": { "delete": { "responses": { "204": { "description": "Revogada" }, "404": { "description": "Ausente" } } } },
+    "/v1/privacy/export": { "post": { "responses": { "202": { "description": "Job" } } } },
+    "/v1/privacy/export/{id}": { "get": { "responses": { "200": { "description": "Estado" }, "404": { "description": "Ausente" } } } },
+    "/v1/health/live": { "get": { "responses": { "200": { "description": "Vivo" } } } },
+    "/v1/health/ready": { "get": { "responses": { "200": { "description": "Pronto" }, "503": { "description": "Banco" } } } }
+  }
+}

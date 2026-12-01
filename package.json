@@ -1,0 +1,20 @@
+{
+  "name": "lumus",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lumus para Windows — central de mídia pessoal.",
+  "engines": {
+    "node": "24.14.0"
+  },
+  "workspaces": [
+    "apps/api",
+    "packages/protocol"
+  ],
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test packages/protocol/test/*.js apps/web/logic.test.js apps/host/test/*.js apps/api/test/*.js",
+    "web:build": "node scripts/build-web.mjs",
+    "dev": "node --disable-warning=ExperimentalWarning apps/host/src/server.js",
+    "api": "node apps/api/src/server.js"
+  }
+}

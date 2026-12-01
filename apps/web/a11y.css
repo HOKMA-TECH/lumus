@@ -1,0 +1,4 @@
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+}
+dialog button, .tile, .choice, nav button { min-height: 24px; }
