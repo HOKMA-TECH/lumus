@@ -2,3 +2,6 @@
   * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
 dialog button, .tile, .choice, nav button { min-height: 24px; }
+:focus-visible { outline: 2px solid #d7e4ff; outline-offset: 2px; }
+img, video, button, input { max-width: 100%; }
+body { overflow-x: hidden; }

@@ -1,6 +1,7 @@
 import pg from 'pg'
 import { buildApp } from './app.js'
 import { PRODUCTION_ARGON } from './crypto.js'
+import { createProductionMailer } from './mailer.js'
 
 const databaseUrl = process.env.DATABASE_URL
 if (!databaseUrl) {
@@ -29,15 +30,12 @@ const { migrate } = await import('./migrate.js')
 await migrate(migratorDb)
 await migrator.end()
 
-if (process.env.SMTP_URL) {
-  console.error('SMTP_URL definido, mas o transporte de produção ainda não está ligado. A verificação por e-mail fica pendente.')
-}
-
-const mailer = {
-  async send() {
-    return undefined
-  }
-}
+const mailer = process.env.SMTP_URL
+  ? createProductionMailer({
+    url: process.env.SMTP_URL,
+    from: process.env.MAIL_FROM || 'Lumus <nao-responda@localhost>'
+  })
+  : { async send() { return undefined } }
 
 const app = await buildApp({
   db,

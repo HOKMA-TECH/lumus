@@ -118,7 +118,7 @@ export function classifyStream(stream, options = {}) {
     if (url.protocol === 'http:') return { kind: 'unsupported', reason: 'Fonte HTTP só é aceita em origem local autorizada.' }
     return { kind: 'unsupported', reason: 'Esquema de URL não suportado.' }
   }
-  if (typeof stream.infoHash === 'string' && /^[a-f0-9]{40}$/i.test(stream.infoHash)) {
+  if (typeof stream.infoHash === 'string' && /^[a-f0-9]{40}$|^[a-f0-9]{64}$/i.test(stream.infoHash)) {
     return {
       kind: 'infohash',
       infoHash: stream.infoHash.toLowerCase(),

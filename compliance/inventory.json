@@ -1,0 +1,42 @@
+{
+  "product": "Lumus",
+  "version": "0.1.0-rc.1",
+  "components": [
+    {
+      "name": "Lumus",
+      "version": "0.1.0-rc.1",
+      "license": "proprietário",
+      "usage": "aplicativo"
+    },
+    {
+      "name": "Electron",
+      "version": "45.5.0",
+      "license": "MIT",
+      "usage": "shell"
+    },
+    {
+      "name": "stream-server",
+      "version": "f585ab6eda9b1411034548c131bb0dc30c6f5f9e",
+      "license": "MIT",
+      "usage": "motor torrent local, backend librqbit, incluído no instalador"
+    },
+    {
+      "name": "Fastify",
+      "version": "5.12.8",
+      "license": "MIT",
+      "usage": "API"
+    },
+    {
+      "name": "PostgreSQL",
+      "version": "16+",
+      "license": "PostgreSQL",
+      "usage": "contas, fora do instalador"
+    },
+    {
+      "name": "nodemailer",
+      "version": "10.6.2",
+      "license": "MIT",
+      "usage": "e-mail"
+    }
+  ]
+}

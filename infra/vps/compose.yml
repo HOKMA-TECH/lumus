@@ -1,0 +1,19 @@
+services:
+  api:
+    image: node:24.14.0-bookworm-slim
+    container_name: lumus-api
+    network_mode: host
+    restart: unless-stopped
+    working_dir: /opt/lumus/app
+    env_file:
+      - /opt/lumus/api.env
+    command: ["node", "apps/api/src/server.js"]
+    mem_limit: 512m
+    cpus: 0.50
+    volumes:
+      - /opt/lumus/app:/opt/lumus/app:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

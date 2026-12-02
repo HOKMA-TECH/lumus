@@ -33,3 +33,67 @@ test('importação persiste um item por arquivo, remoção preserva o original e
     await host.close()
   }
 })
+
+test('pasta concedida persiste, ignora link externo e continua após reabrir', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumus-grant-'))
+  const root = path.join(dir, 'biblioteca')
+  const nested = path.join(root, 'sub')
+  fs.mkdirSync(nested, { recursive: true })
+  const video = path.join(nested, 'vídeo 字幕.mp4')
+  fs.writeFileSync(video, 'quadro')
+  fs.writeFileSync(path.join(root, 'nota.txt'), 'texto')
+  const outside = path.join(dir, 'fora.mp4')
+  fs.writeFileSync(outside, 'fora')
+  try {
+    fs.symlinkSync(outside, path.join(root, 'atalho.mp4'), 'file')
+  } catch {
+    // Sem privilégio para criar o atalho: a pasta segue só com o vídeo autorizado.
+  }
+  const db = path.join(dir, 'library.sqlite')
+  const host = await startHost({ libraryPath: db, sessionToken: 'token-local' })
+  try {
+    const denied = await fetch(`${host.url}/local/v1/grants/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paths: [root], kind: 'folder' })
+    })
+    assert.equal(denied.status, 401)
+    const imported = await fetch(`${host.url}/local/v1/grants/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer token-local' },
+      body: JSON.stringify({ paths: [root], kind: 'folder' })
+    })
+    const body = await imported.json()
+    assert.equal(body.added, 1)
+    assert.equal(body.items.some((item) => item.name.includes('vídeo')), true)
+    assert.equal(JSON.stringify(body).includes(video), false)
+    const missing = await fetch(`${host.url}/local/v1/grants/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer token-local' },
+      body: JSON.stringify({ paths: [path.join(root, 'ausente.mp4')], kind: 'files' })
+    })
+    assert.equal((await missing.json()).errors.some((error) => error.code === 'missing'), true)
+    const again = await fetch(`${host.url}/local/v1/grants/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer token-local' },
+      body: JSON.stringify({ paths: [root], kind: 'folder' })
+    })
+    assert.equal((await again.json()).added, 0)
+    await fetch(`${host.url}/local/v1/progress`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer token-local' },
+      body: JSON.stringify({ ref: 'local:movie:1', position: 12, duration: 40 })
+    })
+  } finally {
+    await host.close()
+  }
+  const reopened = await startHost({ libraryPath: db, sessionToken: 'token-local' })
+  try {
+    const state = await (await fetch(`${reopened.url}/local/v1/state`, { headers: { authorization: 'Bearer token-local' } })).json()
+    assert.equal(state.items.length, 1)
+    const progress = await (await fetch(`${reopened.url}/local/v1/progress/${encodeURIComponent('local:movie:1')}`, { headers: { authorization: 'Bearer token-local' } })).json()
+    assert.equal(progress.position, 12)
+  } finally {
+    await reopened.close()
+  }
+})

@@ -1,9 +1,11 @@
 import { acceptsId, catalogUrl, classifyStream, hasResource, metaUrl, parseManifest, streamUrl, subtitlesUrl } from './protocol.js'
+import { previewAddon, isDuplicateAddon, protectConfiguredUrl, collectSearch } from './addons.js'
 import { addUnique, groupEpisodes, progressKey, searchItems } from './logic.js'
+import { chooseAndImport, playbackUrl } from './native.js'
+import { createPlayer } from './player.js'
 
 const $ = (s) => document.querySelector(s)
 const app = $('#app')
-const demo = globalThis.LUMUS_DEMO || { names: [], posters: [] }
 let page = 'Início'
 let source = null
 let tab = 'movie'
@@ -43,15 +45,14 @@ function draw() {
   }
   if (page === 'Importar') {
     center(`<div class="panel"><h1>Adicionar mídias</h1>${btn('f', 'Selecionar arquivos', 'blue')}${btn('d', 'Selecionar pasta')}${btn('back', 'Voltar')}<small id="status"></small></div>`)
-    act('f', () => hosted && window.lumusHost?.pick ? window.lumusHost.pick('files') : $('#files').click())
-    act('d', () => hosted && window.lumusHost?.pick ? window.lumusHost.pick('folder') : $('#folder').click())
+    act('f', () => startNativeImport('files'))
+    act('d', () => startNativeImport('folder'))
     back()
     return
   }
   if (page === 'Adicionar addon') {
-    center(`<form class="panel" id="form"><h1>Adicionar addon</h1><label>Link do manifesto<input type="url" required placeholder="https://exemplo.com/manifest.json" id="url"></label><button class="blue">Adicionar addon</button><small id="status" role="status"></small></form><div class="row">${btn('demo', 'Explorar catálogo de demonstração')}${btn('back', 'Voltar')}</div>`)
+    center(`<form class="panel" id="form"><h1>Adicionar addon</h1><label>Link do manifesto<input type="url" required placeholder="https://exemplo.com/manifest.json" id="url"></label><button class="blue">Adicionar addon</button><small id="status" role="status"></small></form><div class="row">${btn('back', 'Voltar')}</div>`)
     $('#form').onsubmit = install
-    act('demo', () => selectSource({ id: 'demo', name: 'Cinema Independente · demo', demo: true }))
     back()
     return
   }
@@ -76,7 +77,7 @@ function draw() {
       if (source.catalogs.length) tabs.append(sel)
       loadCatalog()
     } else {
-      items = source ? demo.names.map((name, i) => ({ name, poster: demo.posters[i], demo: true })) : local
+      items = source ? [] : local
       grid()
     }
     return
@@ -125,18 +126,31 @@ function wireAccount() {
 
 async function accountCall(kind) {
   const status = $('#status')
+  if (window.lumus?.login) {
+    try {
+      account = await window.lumus.login({
+        email: $('#email').value,
+        senha: $('#password').value,
+        nome: kind === 'register' ? $('#nome').value : undefined
+      })
+      go('Segurança')
+    } catch (error) {
+      if (status) status.textContent = error.message
+    }
+    return
+  }
   try {
     if (kind === 'register') {
-      const res = await api('/auth/register', { email: $('#email').value, senha: $('#password').value, nome: $('#nome').value })
+      const res = await api('/v1/auth/register', { email: $('#email').value, senha: $('#password').value, nome: $('#nome').value })
       if (!res.ok) throw new Error((await res.json()).message)
       status.textContent = 'Se o e-mail puder ser usado, enviaremos a confirmação.'
       return
     }
-    const res = await api('/auth/login', { email: $('#email').value, senha: $('#password').value, nomeDispositivo: 'Lumus Windows' })
+    const res = await api('/v1/auth/login', { email: $('#email').value, senha: $('#password').value, nomeDispositivo: 'Lumus Windows' })
     const data = await res.json()
     if (!res.ok) throw new Error(data.message)
     sessionStorage.setItem('lumus.tokens', JSON.stringify(data))
-    account = await (await api('/me', null, data.accessToken)).json()
+    account = await (await api('/v1/me', null, data.accessToken)).json()
     go('Segurança')
   } catch (error) {
     if (status) status.textContent = error.message
@@ -144,8 +158,14 @@ async function accountCall(kind) {
 }
 
 async function logout() {
+  if (window.lumus?.logout) {
+    await window.lumus.logout()
+    account = null
+    go('Segurança')
+    return
+  }
   const tokens = JSON.parse(sessionStorage.getItem('lumus.tokens') || '{}')
-  if (tokens.refreshToken) await api('/auth/logout', { refreshToken: tokens.refreshToken })
+  if (tokens.refreshToken) await api('/v1/auth/logout', { refreshToken: tokens.refreshToken })
   sessionStorage.removeItem('lumus.tokens')
   account = null
   go('Segurança')
@@ -153,9 +173,9 @@ async function logout() {
 
 async function exportData() {
   const tokens = JSON.parse(sessionStorage.getItem('lumus.tokens') || '{}')
-  const created = await api('/privacy/export', {}, tokens.accessToken)
+  const created = await api('/v1/privacy/export', {}, tokens.accessToken)
   const job = await created.json()
-  const file = await api(`/privacy/export/${job.id}`, null, tokens.accessToken)
+  const file = await api(`/v1/privacy/export/${job.id}`, null, tokens.accessToken)
   const payload = await file.json()
   const blob = new Blob([JSON.stringify(payload.download, null, 2)], { type: 'application/json' })
   const link = document.createElement('a')
@@ -168,7 +188,7 @@ async function deleteAccount() {
   const senha = prompt('Confirme a senha para excluir a conta')
   if (!senha) return
   const tokens = JSON.parse(sessionStorage.getItem('lumus.tokens') || '{}')
-  const res = await api('/me', { senha }, tokens.accessToken, 'DELETE')
+  const res = await api('/v1/me', { senha }, tokens.accessToken, 'DELETE')
   const body = await res.json()
   if (!res.ok) { $('#status').textContent = body.message; return }
   sessionStorage.removeItem('lumus.tokens')
@@ -178,14 +198,14 @@ async function deleteAccount() {
 
 async function listSessions() {
   const tokens = JSON.parse(sessionStorage.getItem('lumus.tokens') || '{}')
-  const res = await api('/sessions', null, tokens.accessToken)
+  const res = await api('/v1/sessions', null, tokens.accessToken)
   const body = await res.json()
   $('#status').textContent = (body.sessions || []).map((item) => item.dispositivo).join(', ') || 'Nenhuma sessão.'
 }
 
 async function api(pathname, body, token = '', method) {
   const verb = method || (body && !pathname.endsWith('/me') ? 'POST' : body ? 'PATCH' : 'GET')
-  const actual = pathname === '/me' && body?.senha ? 'DELETE' : verb
+  const actual = pathname === '/v1/me' && body?.senha ? 'DELETE' : verb
   return fetch(`${apiBase}${pathname}`, {
     method: actual,
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
@@ -230,10 +250,24 @@ async function install(e) {
     $('#status').textContent = 'Consultando manifesto…'
     const value = await readJson(u.href)
     const manifest = parseManifest(value, u.href)
-    if (n === seq) await selectSource({ ...manifest, manifest, manifestUrl: u.href, index: 0 })
+    if (n !== seq) return
+    if (isDuplicateAddon(sources, manifest)) {
+      $('#status').textContent = 'Este addon já está instalado.'
+      return
+    }
+    const preview = previewAddon(manifest, u.href)
+    center(`<div class="panel"><h1>Confirmar addon</h1><p>${safe(preview.name)}</p><p>${safe(preview.origin)}</p><p>Recursos: ${safe(preview.resources.join(', ') || 'nenhum')}</p><p>Tipos: ${safe(preview.types.join(', ') || 'não informados')}</p>${preview.configurationWarning ? '<p>Esta URL contém configuração e fica no cofre do Windows.</p>' : ''}${btn('ok', 'Confirmar', 'blue')}${btn('cancel', 'Cancelar')}</div>`)
+    act('ok', () => confirmAddon(manifest, u.href))
+    act('cancel', () => go('Adicionar addon'))
   } catch (err) {
-    if (n === seq) $('#status').textContent = err.message === 'Failed to fetch' ? 'O navegador não conseguiu acessar o addon. Verifique a conexão e a permissão CORS do servidor.' : err.message
+    if (n === seq && $('#status')) $('#status').textContent = err.message === 'Failed to fetch' ? 'O navegador não conseguiu acessar o addon. Verifique a conexão e a permissão CORS do servidor.' : err.message
   }
+}
+
+async function confirmAddon(manifest, manifestUrl) {
+  const vault = window.lumus?.vaultSet ? { set: (key, value) => window.lumus.vaultSet({ key, value }) } : { set() {} }
+  const stored = protectConfiguredUrl(manifest, manifestUrl, vault)
+  await selectSource({ ...manifest, manifest, manifestUrl: stored.manifestUrl, configuredUrl: stored.protected ? manifestUrl : '', index: 0 })
 }
 
 async function loadCatalog() {
@@ -267,29 +301,52 @@ async function openItem(v) {
   const detail = $('#detail')
   detail.innerHTML = `<h2>${safe(v.name)}</h2>`
   $('#modal').showModal()
-  const play = async (url, ref) => {
+  const play = async (url, ref, tracks = []) => {
+    detail.querySelectorAll('video, #player-status, .audio').forEach((node) => node.remove())
     const vid = document.createElement('video')
     vid.controls = true
-    vid.autoplay = save
-    vid.src = url
     const status = document.createElement('small')
     status.id = 'player-status'
-    status.textContent = 'Carregando…'
-    vid.onplaying = () => { status.textContent = '' }
-    vid.onwaiting = () => { status.textContent = 'Carregando…' }
-    vid.onstalled = () => { status.textContent = 'Reconectando…' }
-    vid.onerror = () => { status.textContent = 'Formato ou fonte incompatível com este navegador.' }
-    vid.onloadedmetadata = async () => {
-      const saved = await savedPosition(ref)
-      if (saved > 0 && saved < vid.duration - 1) vid.currentTime = saved
-    }
-    vid.ontimeupdate = () => remember(ref, vid.currentTime, vid.duration)
-    vid.addEventListener('keydown', playerKeys)
+    const player = createPlayer(vid, {
+      autoplay: save,
+      onStatus: (text) => { status.textContent = text },
+      onProgress: (position, duration) => remember(ref, position, duration),
+      isFullscreen: () => document.fullscreenElement,
+      exitFullscreen: () => document.exitFullscreen?.()
+    })
     detail.append(status, vid)
+    for (const track of tracks) {
+      const created = player.addSubtitle(track)
+      if (created?.src && !vid.querySelector('track')) {
+        const node = document.createElement('track')
+        node.kind = 'subtitles'
+        node.label = track.lang || 'Legenda'
+        node.srclang = track.lang || 'pt'
+        node.src = created.src
+        vid.append(node)
+      }
+    }
+    player.load(url)
+    vid.onloadedmetadata = () => player.restore(() => savedPosition(ref))
+    vid.addEventListener('keydown', (event) => player.key(event))
+    const audio = player.audioChoices()
+    const label = document.createElement('p')
+    label.className = 'audio'
+    label.textContent = audio.mode === 'engine' ? audio.label : audio.tracks.map((track) => track.label || track.language).join(', ')
+    detail.append(label)
     vid.focus()
   }
-  if (v.file || v.path || v.id && v.key) {
-    await play(v.url || `/media/${v.id}`, progressKey(v))
+  if (v.file || v.path || (v.id && v.key)) {
+    const route = hosted ? await resolvePlayback({ fileId: v.id }) : { kind: 'direct', url: v.url || playbackUrl(v) }
+    if (route.kind === 'consent') {
+      detail.insertAdjacentHTML('beforeend', `<p>${safe(route.details?.reason || 'A reprodução P2P pede confirmação e pode revelar o IP aos pares.')}</p>${btn('p2p', 'Confirmar reprodução P2P', 'blue')}`)
+      act('p2p', async () => {
+        await fetch('/local/v1/p2p/consent', { method: 'POST' })
+        const next = await resolvePlayback({ fileId: v.id })
+        if (next.url) await play(next.url, progressKey(v))
+      })
+    } else if (route.url) await play(route.url, progressKey(v))
+    else detail.insertAdjacentHTML('beforeend', `<p>${safe(route.reason || 'Formato ou fonte incompatível com este navegador.')}</p>`)
     if (v.path || v.id) detail.insertAdjacentHTML('beforeend', btn('drop', 'Remover da biblioteca'))
     act('drop', async () => {
       if (hosted && v.id) await fetch(`/local/v1/items/${v.id}`, { method: 'DELETE' })
@@ -337,23 +394,15 @@ async function playEpisode(v, episode, detail, play, key) {
 }
 
 async function showStreams(v, id, type, detail, play, key) {
-  const providers = sources.filter((item) => !item.demo && hasResource(item, 'stream') && acceptsId(item, 'stream', id))
+  const providers = sources.filter((item) => hasResource(item, 'stream') && acceptsId(item, 'stream', id))
   const list = source && hasResource(source, 'stream') ? [source, ...providers.filter((item) => item !== source)] : providers
-  let played = false
+  const choices = []
+  const tracks = []
   for (const addon of list) {
     try {
       const data = await readJson(streamUrl(addon, type, id))
       if (key !== seq || !$('#modal').open) return
-      for (const stream of data.streams || []) {
-        const classified = classifyStream(stream, { allowHttp: hosted })
-        const row = document.createElement('p')
-        row.textContent = classified.kind === 'https' || classified.kind === 'http-local' ? (stream.name || stream.title || 'Fonte HTTPS') : classified.reason
-        detail.append(row)
-        if (!played && (classified.kind === 'https' || classified.kind === 'http-local')) {
-          played = true
-          await play(classified.url, progressKey({ addonId: addon.id, type, id }))
-        }
-      }
+      for (const stream of data.streams || []) choices.push({ addon, stream, classified: classifyStream(stream, { allowHttp: hosted }) })
     } catch (error) {
       const row = document.createElement('p')
       row.textContent = error.message
@@ -363,14 +412,70 @@ async function showStreams(v, id, type, detail, play, key) {
   if (hasResource(source || {}, 'subtitles')) {
     try {
       const subs = await readJson(subtitlesUrl(source, type, id))
-      for (const track of subs.subtitles || []) {
-        const row = document.createElement('p')
-        row.textContent = `Legenda: ${track.lang || 'faixa'}`
-        detail.append(row)
-      }
+      for (const track of subs.subtitles || []) tracks.push({ url: track.url, lang: track.lang })
     } catch { /* a legenda ausente não impede a faixa de vídeo */ }
   }
-  if (!played) detail.append('Sem fonte HTTPS reproduzível neste navegador.')
+  const playable = []
+  for (const choice of choices) {
+    const route = await presentChoice(choice, detail, async (url) => {
+      await play(url, progressKey({ addonId: choice.addon.id, type, id }), tracks)
+    })
+    if (route) playable.push({ ...choice, route })
+  }
+  if (playable.length === 1) await play(playable[0].route, progressKey({ addonId: playable[0].addon.id, type, id }), tracks)
+  for (const choice of playable) {
+    if (playable.length === 1) break
+    const button = [...detail.querySelectorAll('button')].find((node) => node.textContent === 'Reproduzir' && !node.dataset.bound)
+    if (!button) break
+    button.dataset.bound = '1'
+    button.onclick = () => play(choice.route, progressKey({ addonId: choice.addon.id, type, id }), tracks)
+  }
+  if (!playable.length && !choices.some((choice) => choice.classified.kind === 'infohash')) {
+    const note = document.createElement('p')
+    note.textContent = 'Sem fonte reproduzível neste navegador.'
+    const manage = document.createElement('button')
+    manage.textContent = 'Gerenciar addons'
+    manage.onclick = () => { $('#modal').close(); go('Addons') }
+    detail.append(note, manage)
+  }
+}
+
+async function presentChoice(choice, detail, onPlay) {
+  const row = document.createElement('p')
+  const classified = choice.classified
+  if (classified.kind === 'infohash') {
+    row.textContent = classified.reason
+    const button = document.createElement('button')
+    button.textContent = 'Confirmar reprodução P2P'
+    button.onclick = async () => {
+      if (hosted) await fetch('/local/v1/p2p/consent', { method: 'POST' })
+      const resolved = await resolvePlayback({ stream: choice.stream })
+      if (resolved.url) await onPlay(resolved.url)
+      else row.textContent = resolved.reason || 'O motor de mídia não está disponível.'
+    }
+    detail.append(row, button)
+    return null
+  }
+  if (classified.kind !== 'https' && classified.kind !== 'http-local') {
+    row.textContent = classified.reason
+    detail.append(row)
+    return null
+  }
+  const label = choice.stream.name || choice.stream.title || 'Fonte HTTPS'
+  row.textContent = `${label} · ${choice.addon.name || 'addon'}`
+  const button = document.createElement('button')
+  button.textContent = 'Reproduzir'
+  detail.append(row, button)
+  return classified.url
+}
+
+async function resolvePlayback(body) {
+  if (!hosted) {
+    if (body.stream?.url) return { kind: 'direct', url: body.stream.url }
+    return { kind: 'unsupported', reason: 'Motor indisponível neste modo.' }
+  }
+  const res = await fetch('/local/v1/playback/resolve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  return res.json()
 }
 
 function playerKeys(event) {
@@ -401,7 +506,27 @@ async function persistSettings() {
 }
 
 for (const id of ['files', 'folder']) {
-  $(`#${id}`).onchange = (e) => {
+  $(`#${id}`).onchange = async (e) => {
+    if (window.lumus || hosted) {
+      const kind = id === 'folder' ? 'folder' : 'files'
+      const bridge = window.lumus || null
+      const outcome = bridge
+        ? await chooseAndImport({
+          bridge,
+          kind,
+          importGrant: async (paths, selected) => {
+            const res = await fetch('/local/v1/grants/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paths, kind: selected }) })
+            return res.json()
+          }
+        })
+        : { cancelled: true }
+      e.target.value = ''
+      if (outcome.cancelled) return
+      local.splice(0, local.length, ...(outcome.items || []).map((item) => ({ ...item, url: playbackUrl(item) })))
+      source = null
+      go('Biblioteca')
+      return
+    }
     const batch = [...e.target.files].map((file) => ({
       name: file.name,
       size: file.size,
@@ -460,12 +585,58 @@ function hideMenu() {
 document.addEventListener('click', (e) => { if (!e.target.closest('#menu,#profile')) hideMenu() })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu() })
 let searchTimer
+let searchAbort
 $('#search').oninput = () => {
   clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
+  searchAbort?.abort()
+  searchAbort = new AbortController()
+  const signal = searchAbort.signal
+  searchTimer = setTimeout(async () => {
+    const query = $('#search').value.trim()
+    if (!query) { if ($('#results')) grid(); return }
     if (!$('#results')) { page = 'Busca'; draw() }
-    if ($('#results')) grid()
-  }, 200)
+    try {
+      const result = await collectSearch({
+        query,
+        localItems: local,
+        addons: sources,
+        signal,
+        fetchCatalog: (addon, catalog, extra) => readJson(catalogUrl(addon, catalog, extra))
+      })
+      if (signal.aborted || !$('#results')) return
+      items = result.items
+      grid()
+      if (result.errors.length && $('#results')) {
+        const note = document.createElement('p')
+        note.textContent = 'Uma fonte falhou. Os outros resultados foram mantidos.'
+        $('#results').append(note)
+      }
+    } catch { /* consulta substituída */ }
+  }, 300)
+}
+
+async function startNativeImport(kind) {
+  if (window.lumus) {
+    const outcome = await chooseAndImport({
+      bridge: window.lumus,
+      kind,
+      importGrant: async (paths, selected) => {
+        const res = await fetch('/local/v1/grants/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ paths, kind: selected })
+        })
+        return res.json()
+      }
+    })
+    if (outcome.cancelled) return
+    local.splice(0, local.length, ...(outcome.items || []).map((item) => ({ ...item, url: playbackUrl(item) })))
+    source = null
+    go('Biblioteca')
+    return
+  }
+  if (hosted && window.lumusHost?.pick) return window.lumusHost.pick(kind)
+  $(kind === 'folder' ? '#folder' : '#files').click()
 }
 
 async function boot() {
@@ -475,6 +646,14 @@ async function boot() {
     const state = await res.json()
     hosted = true
     apiBase = state.apiBase || ''
+    if (state.nativeDialog) {
+      window.lumusHost = {
+        pick: async (kind) => {
+          await fetch('/local/v1/pick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind }) })
+          location.reload()
+        }
+      }
+    }
     save = Boolean(state.settings?.autoplay)
     remote = state.settings?.consultasExternas !== false
     for (const item of state.items || []) local.push({ ...item, url: `/media/${item.id}` })

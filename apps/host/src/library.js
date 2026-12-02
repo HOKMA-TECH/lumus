@@ -3,6 +3,8 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 
+const MEDIA = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.ogv'])
+
 export function openLibrary(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const db = new DatabaseSync(file)
@@ -103,13 +105,137 @@ export function openLibrary(file) {
     writeSettings(settings, profile = 'local') {
       db.prepare('INSERT INTO settings (profile, json) VALUES (?, ?) ON CONFLICT(profile) DO UPDATE SET json = excluded.json').run(profile, JSON.stringify(settings))
     },
+    importGranted(paths, options = {}) {
+      const limit = options.limit ?? 10000
+      const collected = collectGranted(paths, limit, options.kind !== 'files')
+      const imported = this.importFiles(collected.files.map((file) => ({ path: file })), options.profile || 'local', '')
+      return {
+        added: imported.added,
+        skipped: collected.skipped,
+        errors: collected.errors,
+        items: imported.items.map(publicItem)
+      }
+    },
+    grantConsent(at = new Date().toISOString(), profile = 'local') {
+      const settings = this.readSettings(profile)
+      settings.p2pConsentAt = at
+      this.writeSettings(settings, profile)
+      return { at }
+    },
+    revokeConsent(profile = 'local') {
+      const settings = this.readSettings(profile)
+      delete settings.p2pConsentAt
+      this.writeSettings(settings, profile)
+    },
     close() {
       db.close()
     }
   }
 }
 
+function publicItem(item) {
+  return { id: item.id, key: item.key, name: item.name, size: item.size, lastModified: item.lastModified, favorite: item.favorite }
+}
+
+function isMedia(file) {
+  return MEDIA.has(path.extname(file).toLowerCase())
+}
+
+function collectGranted(paths, limit, recurse = true) {
+  const files = []
+  const errors = []
+  const seen = new Set()
+  let skipped = 0
+  for (const input of paths) {
+    if (typeof input !== 'string' || !input) {
+      errors.push({ code: 'missing' })
+      continue
+    }
+    if (!fs.existsSync(input)) {
+      errors.push({ code: 'missing' })
+      continue
+    }
+    let root
+    try {
+      root = fs.realpathSync(input)
+    } catch (error) {
+      errors.push({ code: error.code === 'EACCES' || error.code === 'EPERM' ? 'denied' : 'missing' })
+      continue
+    }
+    const pending = [root]
+    while (pending.length) {
+      const current = pending.pop()
+      let stat
+      try {
+        stat = fs.lstatSync(current)
+      } catch {
+        errors.push({ code: 'denied' })
+        continue
+      }
+      if (stat.isSymbolicLink()) continue
+      let real
+      try {
+        real = fs.realpathSync(current)
+      } catch {
+        errors.push({ code: 'denied' })
+        continue
+      }
+      if (!isInside(root, real)) {
+        errors.push({ code: 'denied' })
+        continue
+      }
+      if (seen.has(real)) continue
+      seen.add(real)
+      const directory = stat.isDirectory() || fs.statSync(real).isDirectory()
+      if (directory && !recurse && current !== root) continue
+      if (directory && !recurse) {
+        errors.push({ code: 'denied' })
+        continue
+      }
+      if (directory) {
+        let entries
+        try {
+          entries = fs.readdirSync(real, { withFileTypes: true })
+        } catch {
+          errors.push({ code: 'denied' })
+          continue
+        }
+        for (const entry of entries) {
+          const full = path.join(real, entry.name)
+          if (entry.isSymbolicLink()) {
+            let linked
+            try {
+              linked = fs.realpathSync(full)
+            } catch {
+              errors.push({ code: 'denied' })
+              continue
+            }
+            if (!isInside(root, linked)) {
+              errors.push({ code: 'denied' })
+              continue
+            }
+            pending.push(linked)
+            continue
+          }
+          pending.push(full)
+        }
+        continue
+      }
+      if (!isMedia(real)) {
+        skipped += 1
+        continue
+      }
+      if (files.length >= limit) {
+        skipped += 1
+        continue
+      }
+      files.push(real)
+    }
+  }
+  return { files, errors, skipped }
+}
+
 function isInside(root, target) {
-  const relative = path.relative(path.resolve(root), target)
+  const relative = path.relative(path.resolve(root), path.resolve(target))
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
 }

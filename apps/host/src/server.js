@@ -4,6 +4,8 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fetchJson, parseManifest } from '../../../packages/protocol/src/index.js'
+import { decideRoute, extensionOf } from './media-router.js'
+import { clearEngineCache, readEngineStatus, translateEngineError } from './stream-connector.js'
 import { openLibrary } from './library.js'
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web')
@@ -32,16 +34,59 @@ export function startHost(options = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       if (!isLocal(req)) return send(res, 403, { code: 'forbidden', message: 'Origem não permitida.' })
+      if (options.sessionToken && req.headers.authorization !== `Bearer ${options.sessionToken}`) {
+        return send(res, 401, { code: 'unauthorized', message: 'Sessão local inválida.' })
+      }
       const url = new URL(req.url, 'http://127.0.0.1')
       if (req.method === 'GET' && url.pathname === '/local/v1/state') {
         return send(res, 200, {
           apiBase,
           persistent: true,
           nativeDialog: options.nativeDialog ?? false,
-          items: library.listItems(),
+          items: library.listItems().map(({ id, key, name, size, lastModified, favorite }) => ({ id, key, name, size, lastModified, favorite })),
           addons: library.listAddons().map(publicAddon),
           settings: library.readSettings()
         })
+      }
+      if (req.method === 'POST' && url.pathname === '/local/v1/pick') {
+        const body = await readBody(req)
+        const picked = await pickPaths(body.kind === 'folder' ? 'folder' : 'files')
+        return send(res, 200, library.importFiles(picked.map((item) => ({ path: item }))))
+      }
+      if (req.method === 'POST' && url.pathname === '/local/v1/grants/import') {
+        const body = await readBody(req)
+        const keys = Object.keys(body)
+        if (keys.some((key) => key !== 'paths' && key !== 'kind') || !Array.isArray(body.paths) || (body.kind !== 'files' && body.kind !== 'folder')) {
+          return send(res, 400, { code: 'invalid', message: 'Pedido de importação inválido.' })
+        }
+        return send(res, 200, library.importGranted(body.paths, { kind: body.kind }))
+      }
+      if (req.method === 'POST' && url.pathname === '/local/v1/playback/resolve') {
+        const body = await readBody(req)
+        const settings = library.readSettings()
+        let cacheFull = options.cacheFull === true
+        if (body.fileId) {
+          const item = library.getItem(String(body.fileId))
+          if (!item) return send(res, 404, { code: 'not_found', message: 'Mídia não encontrada.' })
+          return send(res, 200, decideRoute({ file: { id: item.id, ext: extensionOf(item.path) } }, routeContext(settings, cacheFull)))
+        }
+        return send(res, 200, decideRoute({ stream: body.stream }, routeContext(settings, cacheFull)))
+      }
+      if (req.method === 'POST' && url.pathname === '/local/v1/p2p/consent') {
+        return send(res, 200, library.grantConsent())
+      }
+      if (req.method === 'DELETE' && url.pathname === '/local/v1/p2p/consent') {
+        library.revokeConsent()
+        return send(res, 204)
+      }
+      if (req.method === 'GET' && url.pathname === '/local/v1/engine') {
+        const status = await readEngineStatus(options.engine?.baseUrl)
+        return send(res, 200, status)
+      }
+      if (req.method === 'POST' && url.pathname === '/local/v1/engine/cache') {
+        const result = await clearEngineCache(options.engine?.baseUrl)
+        const status = result.code ? 409 : 200
+        return send(res, status, result.code ? translateEngineError(result.code === 'cache_full' ? 507 : 0) : result)
       }
       if (req.method === 'POST' && url.pathname === '/local/v1/import') {
         const body = await readBody(req)
@@ -110,6 +155,27 @@ export function startHost(options = {}) {
   })
 }
 
+function pickPaths(kind) {
+  const script = kind === 'folder'
+    ? `Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }`
+    : `Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Multiselect = $true
+$d.Filter = 'Vídeo|*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v;*.ogv|Todos|*.*'
+if ($d.ShowDialog() -eq 'OK') { $d.FileNames | ForEach-Object { Write-Output $_ } }`
+  return new Promise((resolve) => {
+    const child = spawn('powershell', ['-NoProfile', '-STA', '-Command', script], { windowsHide: false })
+    const chunks = []
+    child.stdout.on('data', (chunk) => chunks.push(chunk))
+    child.on('close', () => {
+      resolve(Buffer.concat(chunks).toString().split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
+    })
+    child.on('error', () => resolve([]))
+  })
+}
+
 function publicAddon(addon) {
   const { manifestUrl, manifest } = addon
   return { id: addon.id, name: addon.name, manifest, manifestUrl }
@@ -118,6 +184,16 @@ function publicAddon(addon) {
 function defaultLibraryPath() {
   const base = process.env.LOCALAPPDATA || path.join(process.env.HOME || process.cwd(), '.local', 'share')
   return path.join(base, 'Lumus', 'library.sqlite')
+}
+
+function authorized(req) {
+  if (!isLocal(req)) return false
+  if (!options.sessionToken) return true
+  return req.headers.authorization === `Bearer ${options.sessionToken}`
+}
+
+function routeContext(settings, cacheFull) {
+  return { consentAt: settings.p2pConsentAt || null, engine: options.engine || null, cacheFull }
 }
 
 function isLocal(req) {

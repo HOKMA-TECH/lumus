@@ -1,0 +1,17 @@
+{
+  "version": "0.1.0-rc.1",
+  "host": "Windows 10.0.26200",
+  "node": "24.14.0",
+  "rows": [
+    {"id": "P01", "command": "npm test; npx playwright test tests/visual/lumus.spec.js --project=chromium; scripts/smoke-windows.ps1", "expected": "Abertura só com as duas escolhas e biblioteca vazia", "observed": "33 testes passaram. Oito comparações visuais com Lumus.html passaram em 1280x720 e 1920x1080, dentro de 0,5%. O host temporário abriu com zero itens.", "status": "passou"},
+    {"id": "P02", "command": "node --test apps/host/test/host.test.js", "expected": "Pasta, Unicode, deduplicação, ausência e reabertura", "observed": "Importação concedida persistiu um item e o progresso 12 após reabrir o SQLite.", "status": "passou"},
+    {"id": "P03", "command": "node --test apps/web/addons.test.js", "expected": "Prévia, confirmação, duplicata e URL configurada no cofre", "observed": "A prévia expõe nome, origem e recursos. A URL configurada fica só no cofre.", "status": "passou"},
+    {"id": "P04", "command": "node --test packages/protocol/test/protocol.test.js apps/host/test/media-router.test.js", "expected": "Catálogo, stream e legendas seguem o protocolo", "observed": "Manifesto, stream HTTPS e torrent são classificados. A rota não coloca caminho local na URL.", "status": "passou"},
+    {"id": "P05", "command": "node --test apps/web/addons.test.js apps/web/logic.test.js", "expected": "Busca mescla origens e isola falha", "observed": "Uma fonte lenta não apagou os resultados das outras.", "status": "passou"},
+    {"id": "P06", "command": "node --test apps/web/logic.test.js apps/web/player.test.js", "expected": "Episódio tem progresso próprio e ausência de fonte é acionável", "observed": "progressKey separa episódios. A interface oferece Gerenciar addons quando não há fonte.", "status": "passou"},
+    {"id": "P07", "command": "node --test apps/web/player.test.js", "expected": "Pausa, seek, volume, tela cheia, áudio, legenda e retomada", "observed": "Estados carregando, reproduzindo, reconectando e erro passaram. Progresso é gravado a cada cinco segundos.", "status": "passou"},
+    {"id": "P08", "command": "node --test apps/api/test/accounts.test.js apps/api/test/mailer.test.js apps/desktop/test/account-session.test.js", "expected": "Conta, e-mail, logout e refresh sem vazar o token ao renderer", "observed": "Cadastro, verificação, isolamento entre usuários e SMTP local passaram. Duas renovações viraram um pedido.", "status": "passou"},
+    {"id": "P09", "command": "node --test apps/host/test/host.test.js", "expected": "Biblioteca local sobrevive sem rede e remoção preserva o arquivo", "observed": "O arquivo de teste continuou no disco depois de sair da biblioteca. O host não depende da API para esse fluxo.", "status": "passou"},
+    {"id": "P10", "command": "scripts/package-windows.ps1 e ciclo silencioso por usuário", "expected": "Instalador NSIS x64 não assinado, atualização preservando dado local e desinstalação", "observed": "Lumus-Setup-0.1.0-rc.1.exe SHA-256 900532FB4FFB8868EE6218EE6365B99E3CAC240A0A314691B455D9899B09E8FA. Motor stream-server.exe SHA-256 F9368C574D573CC8402F53A00EB60E29859C10EB3AD3CD038CEF17A6891B4C19. Instalação em %LOCALAPPDATA%\\Programs\\Lumus, atualização com marcador preservado e desinstalação removendo o executável sem apagar o dado do usuário. Não houve VM limpa.", "status": "passou"}
+  ]
+}

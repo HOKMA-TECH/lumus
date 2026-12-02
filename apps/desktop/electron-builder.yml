@@ -1,0 +1,47 @@
+appId: com.hokmatech.lumus
+productName: Lumus
+copyright: Copyright © HOKMA TECH
+asar: true
+asarUnpack:
+  - "**/stream-server/**"
+directories:
+  output: ../../dist/release
+  buildResources: assets
+files:
+  - "src/**"
+  - "package.json"
+  - "!**/*.test.js"
+extraResources:
+  - from: "../../apps/host/src"
+    to: "app-mirror/apps/host/src"
+  - from: "../../apps/web"
+    to: "app-mirror/apps/web"
+    filter:
+      - "**/*"
+      - "!**/*.test.js"
+      - "!demo-data.js"
+  - from: "../../packages/protocol/src"
+    to: "app-mirror/packages/protocol/src"
+  - from: "../../compliance"
+    to: "compliance"
+  - from: "../../dist/stream-server"
+    to: "stream-server"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/lumus.ico
+  signExecutable: false
+  verifyUpdateCodeSignature: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  shortcutName: Lumus
+  uninstallDisplayName: Lumus
+  artifactName: Lumus-Setup-${version}.${ext}
+extraMetadata:
+  version: 0.1.0-rc.1
+  author: HOKMA TECH
+publish: null

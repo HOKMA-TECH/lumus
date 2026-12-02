@@ -1,0 +1,510 @@
+diff --git a/enginefs/src/lib.rs b/enginefs/src/lib.rs
+index 1a5da51..a7ad724 100644
+--- a/enginefs/src/lib.rs
++++ b/enginefs/src/lib.rs
+@@ -28,6 +28,8 @@ pub use trackers::TrackerStorage;
+ 
+ #[cfg(all(feature = "librqbit", not(feature = "libtorrent")))]
+ use crate::backend::librqbit::LibrqbitBackend;
++#[cfg(all(feature = "librqbit", not(feature = "libtorrent")))]
++use crate::backend::priorities::EngineCacheConfig;
+ #[cfg(feature = "libtorrent")]
+ use crate::backend::libtorrent::LibtorrentBackend;
+ 
+@@ -1429,6 +1431,47 @@ impl BackendEngineFS<LibrqbitBackend> {
+             download_dir,
+         ))
+     }
++
++    pub async fn new_with_storage(
++        root_dir: std::path::PathBuf,
++        config: crate::backend::BackendConfig,
++        tracker_storage: Option<Arc<dyn crate::trackers::TrackerStorage>>,
++    ) -> Result<Self> {
++        Self::new_disk_backed(root_dir, config, tracker_storage).await
++    }
++
++    pub async fn new_disk_backed(
++        root_dir: std::path::PathBuf,
++        _config: crate::backend::BackendConfig,
++        _tracker_storage: Option<Arc<dyn crate::trackers::TrackerStorage>>,
++    ) -> Result<Self> {
++        Self::new(
++            root_dir,
++            EngineCacheConfig {
++                size: 512 * 1024 * 1024,
++                enabled: true,
++            },
++        )
++        .await
++    }
++
++    pub async fn update_torrent_settings(
++        &self,
++        _profile: &crate::backend::TorrentSpeedProfile,
++        _privacy: &crate::backend::TorrentPrivacyConfig,
++    ) {
++    }
++
++    pub fn set_seeding_enabled(&self, enabled: bool) {
++        self.seeding_enabled.store(enabled, Ordering::Relaxed);
++        self.backend.set_seeding_enabled(enabled);
++    }
++
++    pub async fn focus_torrent(&self, target_info_hash: &str) {
++        if let Some(engine) = self.get_engine(&target_info_hash.to_lowercase()).await {
++            let _ = engine.handle.resume_torrent().await;
++        }
++    }
+ }
+ 
+ #[cfg(feature = "libtorrent")]
+diff --git a/server/Cargo.toml b/server/Cargo.toml
+index 82713a7..dd0524e 100644
+--- a/server/Cargo.toml
++++ b/server/Cargo.toml
+@@ -18,7 +18,7 @@ path = "src/main.rs"
+ [dependencies]
+ jni = "0.22.4"
+ once_cell = "1.19"
+-enginefs = { path = "../enginefs" }
++enginefs = { path = "../enginefs", default-features = false }
+ axum = { version = "0.8.8", features = ["default"] }
+ tokio = { version = "1.42", features = ["full"] }
+ tower-http = { version = "0.7.0", features = ["cors", "trace", "fs", "limit"] }
+diff --git a/server/src/lib.rs b/server/src/lib.rs
+index 69db2f9..931c0e2 100644
+--- a/server/src/lib.rs
++++ b/server/src/lib.rs
+@@ -1,5 +1,11 @@
+ use anyhow::Context;
+-use axum::{Router, extract::State, http::StatusCode, response::Redirect, routing::get};
++use axum::{
++    Router,
++    extract::State,
++    http::StatusCode,
++    response::{IntoResponse, Redirect},
++    routing::get,
++};
+ use enginefs::EngineFS;
+ pub use state::AppState;
+ use std::{
+@@ -15,6 +21,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+ 
+ pub const DEFAULT_HTTP_PORT: u16 = 11470;
+ pub const DEFAULT_HTTPS_PORT: u16 = 12470;
++mod lumus_policy;
+ 
+ #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+ pub static GLOBAL_STATE: once_cell::sync::Lazy<std::sync::RwLock<Option<AppState>>> =
+@@ -112,12 +119,13 @@ impl ServerConfig {
+     }
+ 
+     pub fn binary_default() -> Self {
++        let data_dir = lumus_policy::stream_data_dir();
+         Self {
+-            http_addr: SocketAddr::from(([0, 0, 0, 0], DEFAULT_HTTP_PORT)),
+-            https_addr: Some(SocketAddr::from(([0, 0, 0, 0], DEFAULT_HTTPS_PORT))),
+-            public_base_url: Some(format!("http://127.0.0.1:{DEFAULT_HTTP_PORT}")),
+-            config_dir: None,
+-            cache_dir: None,
++            http_addr: lumus_policy::loopback_http_addr(),
++            https_addr: None,
++            public_base_url: None,
++            config_dir: data_dir.as_ref().map(|path| path.join("config")),
++            cache_dir: data_dir.as_ref().map(|path| path.join("cache")),
+             use_tui: false,
+             init_logging: true,
+             manage_process_globals: true,
+@@ -125,12 +133,12 @@ impl ServerConfig {
+             listen_for_ctrl_c: true,
+             print_startup: true,
+             exit_process_on_shutdown_timeout: true,
+-            enable_update_exit: true,
++            enable_update_exit: false,
+             enable_cache_cleaner: true,
+             enable_memory_sampler: true,
+-            enable_ssdp_discovery: true,
+-            enable_background_update_checker: true,
+-            enable_local_addon_scan: true,
++            enable_ssdp_discovery: false,
++            enable_background_update_checker: false,
++            enable_local_addon_scan: false,
+             graceful_shutdown_timeout: Duration::from_secs(3),
+         }
+     }
+@@ -888,9 +896,33 @@ pub fn build_router(state: AppState) -> Router {
+             }),
+         )
+         .layer(CorsLayer::permissive())
++        .layer(axum::middleware::from_fn(reject_remote_origin))
+         .with_state(state)
+ }
+ 
++async fn reject_remote_origin(
++    request: axum::extract::Request,
++    next: axum::middleware::Next,
++) -> axum::response::Response {
++    let headers = request.headers();
++    let host = headers
++        .get(axum::http::header::HOST)
++        .and_then(|value| value.to_str().ok())
++        .unwrap_or("");
++    if !lumus_policy::host_is_loopback(host) {
++        return (StatusCode::FORBIDDEN, "Origem recusada").into_response();
++    }
++    if let Some(origin) = headers
++        .get(axum::http::header::ORIGIN)
++        .and_then(|value| value.to_str().ok())
++    {
++        if !lumus_policy::origin_is_loopback(origin) {
++            return (StatusCode::FORBIDDEN, "Origem recusada").into_response();
++        }
++    }
++    next.run(request).await
++}
++
+ async fn root_redirect(State(state): State<AppState>) -> Redirect {
+     let encoded_url = urlencoding::encode(&state.base_url);
+     Redirect::temporary(&format!(
+diff --git a/server/src/lumus_policy.rs b/server/src/lumus_policy.rs
+new file mode 100644
+index 0000000..8639367
+--- /dev/null
++++ b/server/src/lumus_policy.rs
+@@ -0,0 +1,166 @@
++use std::net::{IpAddr, Ipv4Addr, SocketAddr};
++use std::path::PathBuf;
++use url::Url;
++
++pub const MAX_REDIRECTS: usize = 3;
++pub const MAX_BUFFERED_BODY: usize = 20 * 1024 * 1024;
++
++pub fn stream_data_dir() -> Option<PathBuf> {
++    let raw = std::env::var_os("LUMUS_STREAM_DATA")?;
++    let path = PathBuf::from(raw);
++    if path.as_os_str().is_empty() {
++        None
++    } else {
++        Some(path)
++    }
++}
++
++pub fn loopback_http_addr() -> SocketAddr {
++    if let Some(bind) = std::env::var("LUMUS_BIND").ok().or_else(|| {
++        std::env::args()
++            .find_map(|arg| arg.strip_prefix("--bind=").map(str::to_string))
++    }) {
++        if let Ok(addr) = bind.parse::<SocketAddr>() {
++            if addr.ip().is_loopback() {
++                return addr;
++            }
++        }
++    }
++    SocketAddr::from((Ipv4Addr::LOCALHOST, crate::DEFAULT_HTTP_PORT))
++}
++
++pub fn host_is_loopback(host: &str) -> bool {
++    let host = host.trim();
++    if host.is_empty() {
++        return false;
++    }
++    let bare = if let Some(rest) = host.strip_prefix('[') {
++        rest.split(']').next().unwrap_or("")
++    } else {
++        host.split(':').next().unwrap_or(host)
++    };
++    bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1"
++}
++
++pub fn origin_is_loopback(origin: &str) -> bool {
++    let Ok(url) = Url::parse(origin) else {
++        return false;
++    };
++    matches!(url.scheme(), "http" | "https")
++        && host_is_loopback(url.host_str().unwrap_or(""))
++}
++
++pub fn ip_is_blocked(ip: IpAddr) -> bool {
++    match ip {
++        IpAddr::V4(ip) => {
++            ip.is_private()
++                || ip.is_loopback()
++                || ip.is_link_local()
++                || ip.is_unspecified()
++                || ip.is_broadcast()
++                || ip.is_documentation()
++        }
++        IpAddr::V6(ip) => {
++            ip.is_loopback()
++                || ip.is_unspecified()
++                || ip.is_unique_local()
++                || ip.is_unicast_link_local()
++        }
++    }
++}
++
++fn name_is_blocked(host: &str) -> bool {
++    let host = host.trim_end_matches('.').to_ascii_lowercase();
++    host == "localhost"
++        || host == "metadata"
++        || host == "metadata.google.internal"
++        || host.ends_with(".metadata.google.internal")
++        || host == "metadata.google.com"
++}
++
++pub fn blocked_without_dns(raw: &str) -> bool {
++    let Ok(url) = Url::parse(raw) else {
++        return true;
++    };
++    if !matches!(url.scheme(), "http" | "https") {
++        return true;
++    }
++    let Some(host) = url.host_str() else {
++        return true;
++    };
++    let host = host.trim_start_matches('[').trim_end_matches(']');
++    if name_is_blocked(host) {
++        return true;
++    }
++    if let Ok(ip) = host.parse::<IpAddr>() {
++        return ip_is_blocked(ip);
++    }
++    false
++}
++
++pub async fn target_is_blocked(url: &Url) -> bool {
++    if blocked_without_dns(url.as_str()) {
++        return true;
++    }
++    let Some(raw_host) = url.host_str() else {
++        return true;
++    };
++    let host = raw_host.trim_start_matches('[').trim_end_matches(']');
++    if host.parse::<IpAddr>().is_ok() {
++        return false;
++    }
++    let port = url.port_or_known_default().unwrap_or(80);
++    match tokio::net::lookup_host((host, port)).await {
++        Ok(addresses) => {
++            let mut saw_address = false;
++            for address in addresses {
++                saw_address = true;
++                if ip_is_blocked(address.ip()) {
++                    return true;
++                }
++            }
++            !saw_address
++        }
++        Err(_) => true,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn blocks_metadata_private_and_non_http() {
++        for raw in [
++            "http://169.254.169.254/latest/meta-data",
++            "http://127.0.0.1/",
++            "http://10.1.2.3/",
++            "http://192.168.0.10/",
++            "http://172.16.0.1/",
++            "http://172.31.255.255/",
++            "http://0.0.0.0/",
++            "http://localhost/admin",
++            "http://metadata.google.internal/",
++            "file:///C:/Windows/win.ini",
++            "http://[::1]/",
++            "http://[fd00::1]/",
++        ] {
++            assert!(blocked_without_dns(raw), "{raw}");
++        }
++        assert!(!blocked_without_dns("https://example.com/video.mp4"));
++        assert!(!blocked_without_dns("http://172.32.0.1/video.mp4"));
++    }
++
++    #[test]
++    fn accepts_only_loopback_host_and_origin() {
++        assert!(host_is_loopback("127.0.0.1:11470"));
++        assert!(host_is_loopback("localhost"));
++        assert!(host_is_loopback("[::1]:11470"));
++        assert!(!host_is_loopback("0.0.0.0:11470"));
++        assert!(!host_is_loopback("192.168.0.8:11470"));
++        assert!(origin_is_loopback("http://127.0.0.1:47321"));
++        assert!(origin_is_loopback("http://localhost:47321"));
++        assert!(!origin_is_loopback("https://example.com"));
++        assert!(!origin_is_loopback("null"));
++    }
++}
+diff --git a/server/src/main.rs b/server/src/main.rs
+index 883b59b..d6052a9 100644
+--- a/server/src/main.rs
++++ b/server/src/main.rs
+@@ -14,6 +14,7 @@ mod app {
+     static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+ 
+     pub fn main() -> anyhow::Result<()> {
++        enforce_loopback_bind();
+         #[cfg(windows)]
+         let attached_console = unsafe {
+             use windows::Win32::System::Console::{
+@@ -217,6 +218,20 @@ mod app {
+         })
+     }
+ 
++    fn enforce_loopback_bind() {
++        let Some(bind) = std::env::args().find_map(|arg| arg.strip_prefix("--bind=").map(str::to_string))
++        else {
++            return;
++        };
++        match bind.parse::<std::net::SocketAddr>() {
++            Ok(addr) if addr.ip().is_loopback() => {}
++            _ => {
++                eprintln!("Bind recusado. Use apenas 127.0.0.1 ou ::1.");
++                std::process::exit(1);
++            }
++        }
++    }
++
+     fn run_headless_mode(use_tui: bool) -> anyhow::Result<()> {
+         let rt = tokio::runtime::Runtime::new()?;
+         let (_tx, rx) = tokio::sync::mpsc::channel(1);
+diff --git a/server/src/routes/proxy.rs b/server/src/routes/proxy.rs
+index 69aacff..d167c74 100644
+--- a/server/src/routes/proxy.rs
++++ b/server/src/routes/proxy.rs
+@@ -6,6 +6,7 @@ use axum::{
+     response::{IntoResponse, Response},
+     routing::any,
+ };
++use futures_util::StreamExt;
+ use reqwest::{Client, Method};
+ use std::collections::HashMap;
+ use url::Url;
+@@ -94,14 +95,17 @@ pub async fn proxy_handler(
+         url.set_query(Some(&q));
+     }
+ 
++    if crate::lumus_policy::target_is_blocked(&url).await {
++        return (StatusCode::FORBIDDEN, "Destino bloqueado").into_response();
++    }
++
+     let client = Client::builder()
+         .danger_accept_invalid_certs(true) // Parity with rejectUnauthorized: false
++        .redirect(reqwest::redirect::Policy::none())
++        .timeout(std::time::Duration::from_secs(30))
+         .build()
+         .unwrap();
+ 
+-    let mut req_builder = client.request(method, url.clone());
+-
+-    // Forward standard headers
+     let allowed_req_headers = [
+         "accept",
+         "accept-encoding",
+@@ -113,20 +117,46 @@ pub async fn proxy_handler(
+         "user-agent",
+     ];
+ 
+-    for name in allowed_req_headers {
+-        if let Some(value) = headers.get(name) {
++    let mut current = url.clone();
++    let mut redirects = 0usize;
++    let response = loop {
++        if redirects > 0 && crate::lumus_policy::target_is_blocked(&current).await {
++            return (StatusCode::FORBIDDEN, "Destino bloqueado").into_response();
++        }
++        let mut req_builder = client.request(method.clone(), current.clone());
++        for name in allowed_req_headers {
++            if let Some(value) = headers.get(name) {
++                req_builder = req_builder.header(name, value);
++            }
++        }
++        for (name, value) in &custom_headers {
+             req_builder = req_builder.header(name, value);
+         }
+-    }
+-
+-    // Apply custom headers from query params (Core format)
+-    for (name, value) in custom_headers {
+-        req_builder = req_builder.header(name, value);
+-    }
+-
+-    let response = match req_builder.send().await {
+-        Ok(resp) => resp,
+-        Err(e) => return (StatusCode::BAD_GATEWAY, format!("Proxy error: {}", e)).into_response(),
++        let sent = match req_builder.send().await {
++            Ok(resp) => resp,
++            Err(_) => return (StatusCode::BAD_GATEWAY, "Proxy error").into_response(),
++        };
++        if sent.status().is_redirection() {
++            redirects += 1;
++            if redirects > crate::lumus_policy::MAX_REDIRECTS {
++                return (StatusCode::BAD_GATEWAY, "Redirecionamento excedido").into_response();
++            }
++            let Some(location) = sent
++                .headers()
++                .get(header::LOCATION)
++                .and_then(|value| value.to_str().ok())
++            else {
++                return (StatusCode::BAD_GATEWAY, "Redirecionamento sem destino").into_response();
++            };
++            current = match current.join(location) {
++                Ok(next) => next,
++                Err(_) => {
++                    return (StatusCode::BAD_GATEWAY, "Redirecionamento invalido").into_response();
++                }
++            };
++            continue;
++        }
++        break sent;
+     };
+ 
+     let status = response.status();
+@@ -167,16 +197,36 @@ pub async fn proxy_handler(
+         .get(header::CONTENT_TYPE)
+         .and_then(|h| h.to_str().ok())
+         .unwrap_or("");
+-    let is_playlist = url.path().ends_with(".m3u8")
+-        || url.path().ends_with(".m3u")
++    let is_media = content_type.starts_with("video/")
++        || content_type.starts_with("audio/")
++        || content_type == "application/octet-stream";
++    if let Some(length) = res_headers
++        .get(header::CONTENT_LENGTH)
++        .and_then(|value| value.to_str().ok())
++        .and_then(|value| value.parse::<usize>().ok())
++    {
++        if length > crate::lumus_policy::MAX_BUFFERED_BODY && !is_media {
++            return (StatusCode::PAYLOAD_TOO_LARGE, "Corpo excedido").into_response();
++        }
++    }
++    let is_playlist = current.path().ends_with(".m3u8")
++        || current.path().ends_with(".m3u")
+         || content_type.contains("mpegurl");
+ 
+     if is_playlist {
+-        // We need to rewrite the playlist.
+-        // For now, let's just stream it without rewriting as a first step,
+-        // then add rewriting if segments fail.
+-        let body = response.text().await.unwrap_or_default();
+-        let rewritten = rewrite_playlist(&body, &url);
++        let mut body = Vec::new();
++        let mut stream = response.bytes_stream();
++        while let Some(chunk) = stream.next().await {
++            let Ok(chunk) = chunk else {
++                return (StatusCode::BAD_GATEWAY, "Proxy error").into_response();
++            };
++            if body.len() + chunk.len() > crate::lumus_policy::MAX_BUFFERED_BODY {
++                return (StatusCode::PAYLOAD_TOO_LARGE, "Corpo excedido").into_response();
++            }
++            body.extend_from_slice(&chunk);
++        }
++        let body = String::from_utf8_lossy(&body);
++        let rewritten = rewrite_playlist(&body, &current);
+         return res_builder
+             .body(axum::body::Body::from(rewritten))
+             .unwrap()

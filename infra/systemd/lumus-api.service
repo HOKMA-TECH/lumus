@@ -1,0 +1,19 @@
+[Unit]
+Description=Lumus API
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=lumus
+Group=lumus
+WorkingDirectory=/opt/lumus/api
+EnvironmentFile=/etc/lumus/api.env
+ExecStart=/usr/bin/node /opt/lumus/api/apps/api/src/server.js
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=512M
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

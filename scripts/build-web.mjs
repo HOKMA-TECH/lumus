@@ -20,7 +20,8 @@ const web = path.join(root, 'apps', 'web')
 fs.mkdirSync(web, { recursive: true })
 fs.writeFileSync(path.join(web, 'styles.css'), style)
 fs.copyFileSync(path.join(root, 'packages', 'protocol', 'src', 'index.js'), path.join(web, 'protocol.js'))
-fs.writeFileSync(path.join(web, 'demo-data.js'), `globalThis.LUMUS_DEMO=${JSON.stringify({ names, posters })};\n`)
-const page = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumus · Central de mídia</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="a11y.css">${markup}<script src="demo-data.js"></script><script type="module" src="app.js"></script></html>\n`
+const page = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumus · Central de mídia</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="a11y.css">${markup}<script type="module" src="app.js"></script></html>\n`
 fs.writeFileSync(path.join(web, 'index.html'), page)
-console.log(`web atualizado: ${names.length} títulos de demonstração, css ${style.length} bytes`)
+const demo = path.join(web, 'demo-data.js')
+if (fs.existsSync(demo)) fs.unlinkSync(demo)
+console.log('web atualizado: 0 títulos de demonstração')

@@ -1,20 +1,32 @@
 {
   "name": "lumus",
-  "version": "0.1.0",
+  "version": "0.1.0-rc.1",
   "private": true,
   "type": "module",
   "description": "Lumus para Windows — central de mídia pessoal.",
+  "main": "apps/desktop/src/main.js",
   "engines": {
     "node": "24.14.0"
   },
   "workspaces": [
     "apps/api",
+    "apps/desktop",
     "packages/protocol"
   ],
   "scripts": {
-    "test": "node --disable-warning=ExperimentalWarning --test packages/protocol/test/*.js apps/web/logic.test.js apps/host/test/*.js apps/api/test/*.js",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/repository-contract.test.js tests/infra-contract.test.js tests/installer/installer.test.js packages/protocol/test/*.js apps/web/*.test.js apps/host/test/*.js apps/api/test/*.js apps/desktop/test/*.js",
     "web:build": "node scripts/build-web.mjs",
     "dev": "node --disable-warning=ExperimentalWarning apps/host/src/server.js",
-    "api": "node apps/api/src/server.js"
+    "api": "node apps/api/src/server.js",
+    "desktop:dev": "electron apps/desktop/src/main.js",
+    "desktop:test": "node --disable-warning=ExperimentalWarning --test apps/desktop/test/*.js",
+    "build:windows": "powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1",
+    "package:windows": "powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1"
+  },
+  "devDependencies": {
+    "@cyclonedx/cyclonedx-npm": "7.0.1",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "playwright": "1.65.1"
   }
 }
